@@ -33,11 +33,11 @@ internal static class Program
 
     private static int AjustarTramo(int segundosBase, byte trafico) =>
         trafico switch
-    {
-        < 60 => segundosBase,
-        < 90 => segundosBase * 3 / 2,
-        _ => segundosBase * 2
-    };
+        {
+            < 60 => segundosBase,
+            < 90 => segundosBase * 3 / 2,
+            _ => segundosBase * 2
+        };
 
     private static void ProbarModelo()
     {
@@ -57,5 +57,42 @@ internal static class Program
                 throw new InvalidOperationException(
                     $"Modelo: {caso.Escenario}. Esperado {caso.SegundosEsperados} s, obtenido {obtenido} s.");
         }
+    }
+
+    private static Acumulador EjecutarSecuencial(Escenario[] escenarios)
+    {
+        var acumulador = new Acumulador();
+        for (int i = 0; i < escenarios.Length; i++)
+            acumulador.Agregar(CalcularTiempoEntrega(escenarios[i]));
+        return acumulador;
+    }
+
+    private static void ProbarAcumulador()
+    {
+        static void Verificar(bool condicion, string mensaje)
+        {
+            if (!condicion) throw new InvalidOperationException("Acumulador: " + mensaje);
+        }
+
+        // Límite de "hasta 30 minutos" (inclusive).
+        var a = new Acumulador();
+        a.Agregar(1800); a.Agregar(1801);
+        Verificar(a.HastaTreintaMin == 1, "1800 s debe entrar en 'hasta 30' y 1801 s no.");
+
+        // Límite de "más de 45 minutos" (estricto).
+        var b = new Acumulador();
+        b.Agregar(2700); b.Agregar(2701);
+        Verificar(b.MasDeCuarentaYCinco == 1, "2700 s no es 'más de 45' y 2701 s sí.");
+
+        // Mínimo, máximo, suma y combinación.
+        var c = new Acumulador(); c.Agregar(1500); c.Agregar(2160);
+        var d = new Acumulador(); d.Agregar(1980);
+        c.Combinar(d);
+        Verificar(c.Cantidad == 3 && c.SumaSegundos == 5640, "cantidad/suma tras combinar.");
+        Verificar(c.Minimo == 1500 && c.Maximo == 2160, "mínimo/máximo tras combinar.");
+
+        // Combinar un acumulador vacío no debe alterar nada.
+        c.Combinar(new Acumulador());
+        Verificar(c.Cantidad == 3 && c.Minimo == 1500, "combinar vacío.");
     }
 }
