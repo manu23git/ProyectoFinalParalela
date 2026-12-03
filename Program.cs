@@ -67,6 +67,31 @@ internal static class Program
         return acumulador;
     }
 
+    // Cada grupo de iteraciones usa su propio acumulador local, así no hay condiciones de carrera.
+    private static Acumulador EjecutarParalelo(Escenario[] escenarios)
+    {
+        var total = new Acumulador();
+        var candado = new object();
+
+        Parallel.For(
+            0, escenarios.Length,
+            () => new Acumulador(),                                  
+            (i, estado, local) =>
+            {
+                local.Agregar(CalcularTiempoEntrega(escenarios[i])); 
+                return local;
+            },
+            local =>                                                 
+            {
+                lock (candado)
+                {
+                    total.Combinar(local);                           
+                }
+            });
+
+        return total;
+    }
+
     private static void ProbarAcumulador()
     {
         static void Verificar(bool condicion, string mensaje)
@@ -94,5 +119,42 @@ internal static class Program
         // Combinar un acumulador vacío no debe alterar nada.
         c.Combinar(new Acumulador());
         Verificar(c.Cantidad == 3 && c.Minimo == 1500, "combinar vacío.");
+    }
+
+    private static void ProbarParalelo()
+    {
+        const string formato = "{0,14}{1,16}{2,16}{3,8}{4,8}{5,10}{6,12}{7,13}";
+
+        Console.WriteLine(formato, "Simulaciones", "Suma sec. (s)", "Suma par. (s)", "Mín", "Máx", "<= 30 min", "> 45 min", "Resultado");
+
+        foreach (int cantidad in new[] { 0, 1, 7, 10_000, 100_000, 1_000_000 })
+        {
+            var escenarios = GenerarEscenarios(cantidad, semilla: 12345);
+            var secuencial = EjecutarSecuencial(escenarios);
+            var paralelo = EjecutarParalelo(escenarios);
+
+            bool coincide =
+                secuencial.Cantidad == paralelo.Cantidad &&
+                secuencial.SumaSegundos == paralelo.SumaSegundos &&
+                secuencial.Minimo == paralelo.Minimo &&
+                secuencial.Maximo == paralelo.Maximo &&
+                secuencial.HastaTreintaMin == paralelo.HastaTreintaMin &&
+                secuencial.MasDeCuarentaYCinco == paralelo.MasDeCuarentaYCinco;
+
+            bool hayDatos = secuencial.Cantidad > 0;
+
+            Console.WriteLine(formato,
+                cantidad.ToString("N0"),
+                secuencial.SumaSegundos.ToString("N0"),
+                paralelo.SumaSegundos.ToString("N0"),
+                hayDatos ? secuencial.Minimo.ToString("N0") : "-",
+                hayDatos ? secuencial.Maximo.ToString("N0") : "-",
+                secuencial.HastaTreintaMin.ToString("N0"),
+                secuencial.MasDeCuarentaYCinco.ToString("N0"),
+                coincide ? "COINCIDEN" : "NO COINCIDEN");
+
+            if (!coincide)
+                throw new InvalidOperationException($"Paralelo: los resultados no coinciden con {cantidad} entregas.");
+        }
     }
 }
