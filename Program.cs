@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Microsoft.Win32;
 
 internal static class Program
 {
@@ -9,8 +9,38 @@ internal static class Program
     private const int PrimerTramo = 8 * SegundosPorMinuto;
     private const int SegundoTramo = 12 * SegundosPorMinuto;
     private const int TercerTramo = 5 * SegundosPorMinuto;
+    private const int Semilla = 12345;
+    private const int Repeticiones = 7;
 
     private readonly record struct Escenario(byte Trafico1, byte Trafico2, byte Trafico3);
+
+    private static void Main()
+    {
+        ProbarModelo();
+        ProbarAcumulador();
+        ProbarParalelo();
+
+        Console.WriteLine($"{RuntimeInformation.FrameworkDescription} | {RuntimeInformation.OSDescription} | " +
+            $"{Environment.ProcessorCount} procesadores lógicos disponibles");
+        Console.WriteLine($"Medianas de {Repeticiones} mediciones por versión. Semilla {Semilla}.");
+        Console.WriteLine();
+        Console.WriteLine(
+            $"{"Entregas",11} {"Sec. (ms)",11} {"Par. (ms)",11} {"Speedup",9} " +
+            $"{"Prom. (min)",12} {"Mín. (min)",10} {"Máx. (min)",10} {"<= 30 min",10} {"> 45 min",10}");
+
+        foreach (int cantidad in new[] { 10_000, 100_000, 1_000_000 })
+        {
+            var escenarios = GenerarEscenarios(cantidad, Semilla);
+            var (resultado, secuencialMs, paraleloMs) = Medir(escenarios);
+
+            Console.WriteLine(
+                $"{cantidad,11:N0} {secuencialMs,11:F3} {paraleloMs,11:F3} {secuencialMs / paraleloMs,8:F2}x " +
+                $"{resultado.PromedioMinutos,12:F2} {resultado.Minimo / 60.0,10:F2} " +
+                $"{resultado.Maximo / 60.0,10:F2} {resultado.PorcentajeHasta30,9:F2}% {resultado.PorcentajeMasDe45,9:F2}%");
+        }
+
+        Console.WriteLine("Los resultados secuenciales y paralelos coinciden en las pruebas.");
+    }
 
     private static Escenario[] GenerarEscenarios(int cantidad, int semilla)
     {
@@ -123,38 +153,64 @@ internal static class Program
 
     private static void ProbarParalelo()
     {
-        const string formato = "{0,14}{1,16}{2,16}{3,8}{4,8}{5,10}{6,12}{7,13}";
-
-        Console.WriteLine(formato, "Simulaciones", "Suma sec. (s)", "Suma par. (s)", "Mín", "Máx", "<= 30 min", "> 45 min", "Resultado");
-
-        foreach (int cantidad in new[] { 0, 1, 7, 10_000, 100_000, 1_000_000 })
+        foreach (int cantidad in new[] { 0, 1, 7 })
         {
-            var escenarios = GenerarEscenarios(cantidad, semilla: 12345);
-            var secuencial = EjecutarSecuencial(escenarios);
-            var paralelo = EjecutarParalelo(escenarios);
+            var escenarios = GenerarEscenarios(cantidad, Semilla);
+            ValidarResultados(cantidad, EjecutarSecuencial(escenarios), EjecutarParalelo(escenarios));
+        }
+    }
 
-            bool coincide =
-                secuencial.Cantidad == paralelo.Cantidad &&
-                secuencial.SumaSegundos == paralelo.SumaSegundos &&
-                secuencial.Minimo == paralelo.Minimo &&
-                secuencial.Maximo == paralelo.Maximo &&
-                secuencial.HastaTreintaMin == paralelo.HastaTreintaMin &&
-                secuencial.MasDeCuarentaYCinco == paralelo.MasDeCuarentaYCinco;
+    private static void ValidarResultados(int cantidad, Acumulador referencia, Acumulador resultado)
+    {
+        if (referencia.Cantidad != cantidad || resultado.Cantidad != cantidad)
+            throw new InvalidOperationException(
+                $"Se esperaban {cantidad:N0} entregas. Se procesaron {referencia.Cantidad:N0} y {resultado.Cantidad:N0}.");
 
-            bool hayDatos = secuencial.Cantidad > 0;
+        if (referencia.SumaSegundos != resultado.SumaSegundos ||
+            referencia.Minimo != resultado.Minimo ||
+            referencia.Maximo != resultado.Maximo ||
+            referencia.HastaTreintaMin != resultado.HastaTreintaMin ||
+            referencia.MasDeCuarentaYCinco != resultado.MasDeCuarentaYCinco)
+        {
+            throw new InvalidOperationException($"Los acumuladores difieren con {cantidad:N0} entregas.");
+        }
+    }
 
-            Console.WriteLine(formato,
-                cantidad.ToString("N0"),
-                secuencial.SumaSegundos.ToString("N0"),
-                paralelo.SumaSegundos.ToString("N0"),
-                hayDatos ? secuencial.Minimo.ToString("N0") : "-",
-                hayDatos ? secuencial.Maximo.ToString("N0") : "-",
-                secuencial.HastaTreintaMin.ToString("N0"),
-                secuencial.MasDeCuarentaYCinco.ToString("N0"),
-                coincide ? "COINCIDEN" : "NO COINCIDEN");
+    private static (Acumulador Resultado, double SecuencialMs, double ParaleloMs) Medir(Escenario[] escenarios)
+    {
+        // Una ejecución de cada versión para calentar y obtener la referencia.
+        var referencia = EjecutarSecuencial(escenarios);
+        ValidarResultados(escenarios.Length, referencia, EjecutarParalelo(escenarios));
 
-            if (!coincide)
-                throw new InvalidOperationException($"Paralelo: los resultados no coinciden con {cantidad} entregas.");
+        var secuencial = new double[Repeticiones];
+        var paralelo = new double[Repeticiones];
+
+        // Alterna el orden para que ambas versiones ejecuten primero en algunas rondas.
+        for (int i = 0; i < Repeticiones; i++)
+        {
+            if (i % 2 == 0)
+            {
+                secuencial[i] = Cronometrar(EjecutarSecuencial);
+                paralelo[i] = Cronometrar(EjecutarParalelo);
+            }
+            else
+            {
+                paralelo[i] = Cronometrar(EjecutarParalelo);
+                secuencial[i] = Cronometrar(EjecutarSecuencial);
+            }
+        }
+
+        Array.Sort(secuencial);
+        Array.Sort(paralelo);
+        return (referencia, secuencial[Repeticiones / 2], paralelo[Repeticiones / 2]);
+
+        double Cronometrar(Func<Escenario[], Acumulador> ejecutar)
+        {
+            long inicio = Stopwatch.GetTimestamp();
+            var resultado = ejecutar(escenarios);
+            double milisegundos = Stopwatch.GetElapsedTime(inicio).TotalMilliseconds;
+            ValidarResultados(escenarios.Length, referencia, resultado);
+            return milisegundos;
         }
     }
 }
